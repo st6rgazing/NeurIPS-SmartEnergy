@@ -1,0 +1,10 @@
+data/*.parquet
+data/*.csv
+data/*.npy
+figures/
+__pycache__/
+*.pyc
+.DS_Store
+sbsim/
+.env
+.ipynb_checkpoints/
