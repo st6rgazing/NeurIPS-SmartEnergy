@@ -1,103 +1,257 @@
+#!/usr/bin/env python3
+"""Generate the HVAC energy dataset from the NeurIPS 2026 Smart Buildings simulator.
+
+Runs the competition simulator (smart-buildings-2026/starter-kit) over a seeded
+grid of weather windows x occupancy levels x thermostat setpoints, with one fixed
+controller (the starter kit's PID baseline), and writes one tidy hourly table.
+
+Setup
+    git clone https://github.com/smart-buildings-2026/starter-kit
+    cd starter-kit
+    pip install --no-deps -e .
+    pip install "numba>=0.61" gin-config==0.5.0 gymnasium holidays absl-py importlib_resources
+    (the kit pins numba 0.60, which does not install on Python 3.13)
+
+Run from the starter-kit folder:
+    # quick smoke test: 1 run per season x 1 day (a few minutes)
+    python generate_data.py --runs 2 --steps 288 --out data/smoke
+
+    # the real dataset (48 runs x 30 days = 34,560 hourly rows)
+    python generate_data.py --runs 48 --workers 2 --out data
+
+Each run is saved to data/runs/<run_id>.csv as soon as it finishes, so you can
+stop and restart; finished runs are skipped. Seasons are run round-robin, so a
+partial set of runs stays balanced across seasons. data/hvac_hourly.csv is the
+combined file the notebook reads. data/run_manifest.csv lists every run's
+parameters and seed, so anyone can regenerate the exact same data.
 """
-Collect tabular HVAC data from sbsim training scenarios for ML analysis.
-Fixed seed = 42. Run all 30 scenarios, MAX_STEPS steps each.
-"""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import subprocess
 import sys
-import numpy as np
-import pandas as pd
-import yaml
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-SEED = 42
-np.random.seed(SEED)
-MAX_STEPS = 288  # 1 day per scenario. Change to 8640 for full 30 days.
+import numpy as np
+import pandas as pd
 
-try:
-    import smart_buildings_inference_server as sbis
-except ImportError:
-    print("Run: git clone https://github.com/google/sbsim && pip install -e sbsim/")
-    sys.exit(1)
+MASTER_SEED = 381  # fixed so the grid sample and every run are reproducible
+
+BUILDING = "building_train_1"
+STATIONS = ["fairbanks", "minneapolis", "denver", "atlanta", "phoenix", "singapore"]
+# Strips 1/3/5/7 start roughly in Jan / Apr / Jul / Oct, i.e. one per season.
+STRIPS = {1: "winter", 3: "spring", 5: "summer", 7: "fall"}
+OCCUPANCY_PER_ZONE = [1, 2, 4]          # config default is 2
+SETPOINT_SHIFT_K = [-1.5, 0.0, 1.5]      # shift of the daytime comfort band
+DEFAULT_HEAT_DAY_K, DEFAULT_COOL_DAY_K = 294.0, 297.0   # from config.gin
+
+STEP_SEC = 300
+J_PER_KWH = 3.6e6
 
 
-def collect_data():
+def build_grid(n_runs: int, seed: int) -> pd.DataFrame:
+    """Full factorial grid, then a seeded random sample of n_runs rows.
+
+    The sample is stratified on season so every season gets equal runs.
+    """
     rows = []
-    scenarios = sbis.list_training_scenarios()
-    for idx, (building_id, weather_id) in enumerate(scenarios):
-        print(f"Scenario {idx+1}/{len(scenarios)}: {building_id}, {weather_id}")
-        env = sbis.make_env(building_id=building_id, weather_id=weather_id, seed=SEED)
-        obs, info = env.reset()
-
-        # Inspect available metadata keys on first scenario
-        if idx == 0:
-            meta = env.building_meta_data
-            print("building_meta_data keys:", list(meta.keys()) if hasattr(meta, 'keys') else dir(meta))
-            print("action_spec:", env.action_spec())
-
-        meta = env.building_meta_data
-        action_spec = env.action_spec()
-
-        for step in range(MAX_STEPS):
-            action = build_midpoint_action(action_spec)
-            obs, reward, terminated, truncated, info = env.step(action)
-            row = parse_obs(obs, meta)
-            row.update({
-                'scenario_idx':    idx,
-                'building_id':     str(building_id),
-                'weather_id':      str(weather_id),
-                'step':            step,
-                'reward':          float(reward),
-                'hvac_energy_cost':  info.get('energy_cost', np.nan),
-                'comfort_penalty':   info.get('comfort', np.nan),
-                'carbon_emissions':  info.get('carbon', np.nan),
-            })
-            rows.append(row)
-            if terminated or truncated:
-                break
-        env.close()
-
-    return pd.DataFrame(rows)
+    for station, (strip, season), occ, shift in itertools.product(
+        STATIONS, STRIPS.items(), OCCUPANCY_PER_ZONE, SETPOINT_SHIFT_K
+    ):
+        rows.append(dict(station=station, weather=f"{station}_{strip}", season=season,
+                         occupancy_per_zone=occ, setpoint_shift_k=shift))
+    grid = pd.DataFrame(rows)
+    rng = np.random.default_rng(seed)
+    per_season = max(1, n_runs // len(STRIPS))
+    parts = []
+    for season, g in grid.groupby("season", sort=False):
+        idx = rng.choice(len(g), size=min(per_season, len(g)), replace=False)
+        parts.append(g.iloc[np.sort(idx)])
+    sample = pd.concat(parts).reset_index(drop=True)
+    sample["run_seed"] = rng.integers(0, 2**31 - 1, size=len(sample))
+    sample["run_id"] = [
+        f"{r.weather}_occ{r.occupancy_per_zone}_sp{r.setpoint_shift_k:+.1f}"
+        for r in sample.itertuples()
+    ]
+    return sample
 
 
-def build_midpoint_action(action_spec):
-    """Fixed policy: all discrete AHUs on, all continuous actions zero."""
-    try:
-        n_disc = action_spec.discrete.shape[0]
-        n_cont = action_spec.continuous.shape[0]
-    except AttributeError:
-        # Fallback if action_spec shape differs; inspect dir(action_spec) to adapt
-        n_disc, n_cont = 5, 20
-    return np.concatenate([
-        np.ones(n_disc, dtype=np.int32),
-        np.zeros(n_cont, dtype=np.float32),
-    ])
+def ensure_scenarios(weathers: list[str]) -> None:
+    """Create building x weather scenario folders that don't exist yet."""
+    root = Path("smart_buildings/training_scenarios") / BUILDING
+    missing = [w for w in weathers if not (root / w / "config.gin").exists()]
+    if missing:
+        print(f"Generating {len(missing)} scenario(s): {missing}")
+        subprocess.run(
+            [sys.executable, "-m", "smart_buildings.run_scenario_generator",
+             "--buildings", BUILDING, "--weathers", *missing],
+            check=True,
+        )
 
 
-def parse_obs(obs, meta):
-    """Map observation vector to named fields if metadata provides them."""
-    field_names = meta.get('obs_field_names', []) if hasattr(meta, 'get') else []
-    if field_names:
-        return {name: float(obs[i])
-                for i, name in enumerate(field_names) if i < len(obs)}
-    return {f'obs_{i}': float(v) for i, v in enumerate(obs)}
+def make_env(config_path: Path, run: dict):
+    """Parse the scenario's config.gin, apply this run's overrides, build env."""
+    import gin
+    from smart_buildings.smart_control.environment import hybrid_action_environment
+
+    shift = run["setpoint_shift_k"]
+    overrides = [
+        f"heating_setpoint_day = {DEFAULT_HEAT_DAY_K + shift}",
+        f"cooling_setpoint_day = {DEFAULT_COOL_DAY_K + shift}",
+        f"work_occupancy = {int(run['occupancy_per_zone'])}",
+        f"StochasticConvectionSimulator.seed = {int(run['run_seed']) % 100000}",
+        f"randomized_occupancy/RandomizedArrivalDepartureOccupancy.seed = {int(run['run_seed'])}",
+    ]
+    gin.clear_config()
+    with gin.unlock_config():
+        gin.parse_config_file(str(config_path))
+        gin.parse_config(overrides)
+    env = hybrid_action_environment.HybridActionEnvironment()
+    env.metrics_path = None
+    env._occupancy_normalization_constant = 125.0  # same as evaluate.py
+    return env
 
 
-if __name__ == '__main__':
-    # NOTE: sbsim's exact API may differ from what is shown here.
-    # After cloning sbsim, check its README and adapt:
-    #   - list_training_scenarios() return format
-    #   - make_env() keyword argument names
-    #   - env.building_meta_data structure
-    #   - action_spec() shape attributes
-    #   - info dict keys ('energy_cost', 'comfort', 'carbon')
-    # Print dir(sbis) and env.building_meta_data to inspect live objects.
+def simulate(run: dict, steps: int, out_dir: str) -> str:
+    """Run one scenario with the PID controller and save its hourly table."""
+    from smart_buildings.evaluate import create_building_meta_data, validate_action
+    from smart_buildings.baselines.pid import PIDPolicy
 
-    Path('data').mkdir(exist_ok=True)
-    df = collect_data()
+    out_path = Path(out_dir) / "runs" / f"{run['run_id']}.csv"
+    if out_path.exists():
+        return f"skip {run['run_id']} (already done)"
 
-    out = Path('data/raw_hvac_data.parquet')
-    df.to_parquet(out, index=False)
-    print(f"Saved {len(df)} rows → {out}")
-    print(df.describe())
+    scen_dir = Path("smart_buildings/training_scenarios") / BUILDING / run["weather"]
+    env = make_env(scen_dir / "config.gin", run)
+    meta = create_building_meta_data(env, scen_dir)
+    policy = PIDPolicy(meta, env.action_spec())
+    ahus = env.building.simulator._hvac.air_handler._ahus
 
-    with open('data_generation/generation_config.yaml', 'w') as f:
-        yaml.dump({'seed': SEED, 'max_steps': MAX_STEPS, 'n_rows': len(df)}, f)
+    obs, _ = env.reset()
+    records = []
+    t0 = time.time()
+    for _ in range(steps):
+        action = validate_action(policy.get_action(obs), env.action_spec())
+        obs, _, terminated, truncated, _ = env.step(action)
+        info, _ = env.get_reward_info_and_response()  # same call evaluate.py's tracker makes
+        zones = list(info.zone_reward_infos.values())
+        fan_w = sum(a.blower_electrical_energy_rate for a in info.air_handler_reward_infos.values())
+        ac_w = sum(a.air_conditioning_electrical_energy_rate for a in info.air_handler_reward_infos.values())
+        gas_w = sum(b.natural_gas_heating_energy_rate for b in info.boiler_reward_infos.values())
+        pump_w = sum(b.pump_electrical_energy_rate for b in info.boiler_reward_infos.values())
+        hp_w = sum(h.electricity_heating_energy_rate + h.pump_electrical_energy_rate
+                   for h in info.heat_pump_reward_infos.values())
+        records.append(dict(
+            timestamp=env.building.current_timestamp,
+            outdoor_temp_c=ahus[0].outside_air_temperature_sensor - 273.15,
+            indoor_temp_c=np.mean([z.zone_air_temperature for z in zones]) - 273.15,
+            heating_setpoint_c=np.mean([z.heating_setpoint_temperature for z in zones]) - 273.15,
+            cooling_setpoint_c=np.mean([z.cooling_setpoint_temperature for z in zones]) - 273.15,
+            occupancy_count=sum(z.average_occupancy for z in zones),
+            fan_kwh=fan_w * STEP_SEC / J_PER_KWH,
+            cooling_kwh=ac_w * STEP_SEC / J_PER_KWH,
+            heating_gas_kwh=gas_w * STEP_SEC / J_PER_KWH,
+            pump_kwh=(pump_w + hp_w) * STEP_SEC / J_PER_KWH,
+        ))
+        if terminated or truncated:
+            break
+    secs = time.time() - t0
+
+    df = pd.DataFrame(records)
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df["hour"] = df["timestamp"].dt.floor("h")
+    energy_cols = ["fan_kwh", "cooling_kwh", "heating_gas_kwh", "pump_kwh"]
+    state_cols = ["outdoor_temp_c", "indoor_temp_c", "heating_setpoint_c",
+                  "cooling_setpoint_c", "occupancy_count"]
+    hourly = (df.groupby("hour")
+                .agg({**{c: "sum" for c in energy_cols}, **{c: "mean" for c in state_cols},
+                      "timestamp": "size"})
+                .rename(columns={"timestamp": "n_steps"})
+                .reset_index().rename(columns={"hour": "timestamp"}))
+    hourly = hourly[hourly["n_steps"] == 3600 // STEP_SEC]  # drop partial hours
+    hourly["hvac_energy_kwh"] = hourly[energy_cols].sum(axis=1)
+    for k, v in run.items():
+        hourly[k] = v
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    hourly.to_csv(out_path, index=False)
+    return f"done {run['run_id']}: {len(hourly)} h, {secs / max(len(df), 1):.3f} s/step"
+
+
+def add_humidity(df: pd.DataFrame) -> pd.DataFrame:
+    """Join outdoor relative humidity from the weather CSVs the simulator replays.
+
+    Also prints a sanity check: the simulator's outdoor temperature should
+    track the CSV's TempC closely. If it doesn't, the timestamps are offset
+    and the humidity join should not be trusted.
+    """
+    wx = []
+    for station in df["station"].unique():
+        w = pd.read_csv(f"smart_buildings/weather/csv/{station}.csv")
+        w["timestamp"] = pd.to_datetime(w["Time"], format="%Y%m%d-%H%M")
+        w["station"] = station
+        wx.append(w[["station", "timestamp", "TempC", "Humidity"]])
+    wx = pd.concat(wx)
+    key = pd.to_datetime(df["timestamp"])
+    df["_join"] = (key.dt.tz_convert("UTC").dt.tz_localize(None)
+                   if key.dt.tz is not None else key)
+    out = df.merge(wx.rename(columns={"timestamp": "_join"}), on=["station", "_join"], how="left")
+    ok = out[["TempC", "outdoor_temp_c"]].dropna()
+    corr = ok.corr().iloc[0, 1] if len(ok) > 2 else float("nan")
+    print(f"Humidity join: {out['Humidity'].notna().mean():.0%} of rows matched; "
+          f"corr(sim outdoor temp, CSV TempC) = {corr:.3f} (expect > 0.95)")
+    return (out.rename(columns={"Humidity": "humidity_pct"})
+               .drop(columns=["_join", "TempC"]))
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--runs", type=int, default=48, help="number of grid points to simulate")
+    p.add_argument("--steps", type=int, default=8640, help="5-min steps per run (8640 = 30 days)")
+    p.add_argument("--workers", type=int, default=1, help="parallel processes")
+    p.add_argument("--out", default="data")
+    p.add_argument("--seed", type=int, default=MASTER_SEED)
+    p.add_argument("--combine-only", action="store_true",
+                   help="skip simulating; just combine the finished runs into hvac_hourly.csv")
+    args = p.parse_args()
+
+    if not Path("smart_buildings/evaluate.py").exists():
+        sys.exit("Run this from the starter-kit folder (where smart_buildings/ is).")
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    grid = build_grid(args.runs, args.seed)
+    grid.to_csv(out / "run_manifest.csv", index=False)
+    print(f"{len(grid)} runs x {args.steps} steps; manifest -> {out / 'run_manifest.csv'}")
+
+    # Run the seasons round-robin (winter, spring, summer, fall, winter, ...) so that
+    # if the job is stopped early, the finished runs are still balanced across seasons.
+    by_season = [g.to_dict("records") for _, g in grid.groupby("season", sort=False)]
+    runs = [r for batch in itertools.zip_longest(*by_season) for r in batch if r is not None]
+
+    if args.combine_only:
+        runs = []
+    else:
+        ensure_scenarios(sorted(grid["weather"].unique()))
+    if args.workers > 1:
+        with ProcessPoolExecutor(args.workers) as ex:
+            futs = [ex.submit(simulate, r, args.steps, str(out)) for r in runs]
+            for i, f in enumerate(as_completed(futs), 1):
+                print(f"[{i}/{len(runs)}] {f.result()}", flush=True)
+    else:
+        for i, r in enumerate(runs, 1):
+            print(f"[{i}/{len(runs)}] {simulate(r, args.steps, str(out))}", flush=True)
+
+    files = sorted((out / "runs").glob("*.csv"))
+    df = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+    print("Finished runs per season:", df.groupby("season")["run_id"].nunique().to_dict())
+    df = add_humidity(df)
+    df.to_csv(out / "hvac_hourly.csv", index=False)
+    print(f"Wrote {len(df):,} hourly rows from {len(files)} runs -> {out / 'hvac_hourly.csv'}")
+
+
+if __name__ == "__main__":
+    main()
