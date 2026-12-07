@@ -83,7 +83,7 @@ Run all cells from top to bottom. The notebook reads `data/hvac_hourly.csv` and 
 
 **Mariam Shafey:** data generation script, EDA, feature engineering, model training, SHAP analysis, notebook
 
-**Noah Haidari:** [Noah fills in his part]
+**Noah Haidari:** simulator setup, data generation script, dataset and seed manifest, residual analysis, model comparison, results summary, 
 
 ---
 
