@@ -9,12 +9,14 @@ Setup
     git clone https://github.com/smart-buildings-2026/starter-kit
     cd starter-kit
     pip install --no-deps -e .
-    pip install "numba>=0.61" gin-config==0.5.0 gymnasium holidays absl-py importlib_resources
+    pip install "numba>=0.61" gin-config==0.5.0 gymnasium holidays absl-py importlib_resources \
+        protobuf==5.29.5 plotly==5.24.1 imageio==2.37.3 opencv-python mediapy
     (the kit pins numba 0.60, which does not install on Python 3.13)
 
 Run from the starter-kit folder:
-    # quick smoke test: 1 run per season x 1 day (a few minutes)
-    python generate_data.py --runs 2 --steps 288 --out data/smoke
+    # quick smoke test: 1 run per season x 3 days (~2 minutes). Scenarios start on a
+    # Sunday, when the building is unoccupied, so 1 day would show ~zero energy.
+    python generate_data.py --runs 4 --steps 864 --out data/smoke
 
     # the real dataset (48 runs x 30 days = 34,560 hourly rows)
     python generate_data.py --runs 48 --workers 2 --out data
@@ -139,11 +141,14 @@ def simulate(run: dict, steps: int, out_dir: str) -> str:
         obs, _, terminated, truncated, _ = env.step(action)
         info, _ = env.get_reward_info_and_response()  # same call evaluate.py's tracker makes
         zones = list(info.zone_reward_infos.values())
-        fan_w = sum(a.blower_electrical_energy_rate for a in info.air_handler_reward_infos.values())
-        ac_w = sum(a.air_conditioning_electrical_energy_rate for a in info.air_handler_reward_infos.values())
-        gas_w = sum(b.natural_gas_heating_energy_rate for b in info.boiler_reward_infos.values())
-        pump_w = sum(b.pump_electrical_energy_rate for b in info.boiler_reward_infos.values())
-        hp_w = sum(h.electricity_heating_energy_rate + h.pump_electrical_energy_rate
+        # The simulator signs energy rates by direction (cooling < 0, heating > 0);
+        # its own cost/carbon code uses abs(), so we do too. Without abs(), cooling
+        # hours would subtract from total energy.
+        fan_w = sum(abs(a.blower_electrical_energy_rate) for a in info.air_handler_reward_infos.values())
+        ac_w = sum(abs(a.air_conditioning_electrical_energy_rate) for a in info.air_handler_reward_infos.values())
+        gas_w = sum(abs(b.natural_gas_heating_energy_rate) for b in info.boiler_reward_infos.values())
+        pump_w = sum(abs(b.pump_electrical_energy_rate) for b in info.boiler_reward_infos.values())
+        hp_w = sum(abs(h.electricity_heating_energy_rate) + abs(h.pump_electrical_energy_rate)
                    for h in info.heat_pump_reward_infos.values())
         records.append(dict(
             timestamp=env.building.current_timestamp,

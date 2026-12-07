@@ -1,7 +1,7 @@
 # Data: per-run files and scratch outputs stay local; the combined
 # dataset and manifest are committed so the notebook runs without the simulator.
 data/runs/
-data/smoke/
+data/smoke*/
 data/*.parquet
 data/*.npy
 data/*.csv

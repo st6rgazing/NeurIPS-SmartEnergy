@@ -45,10 +45,10 @@ cd starter-kit
 python /path/to/NeurIPS-SmartEnergy/data_generation/generate_data.py --runs 48 --workers 2 --out /path/to/NeurIPS-SmartEnergy/data
 ```
 
-Quick smoke test first (2 runs × 1 day, a few minutes):
+Quick smoke test first (4 runs × 3 days, about 2 minutes). Use at least 3 days: every scenario starts on a Sunday, when the building is unoccupied and the HVAC is mostly off, so a 1-day test shows zero energy:
 
 ```bash
-python /path/to/NeurIPS-SmartEnergy/data_generation/generate_data.py --runs 2 --steps 288 --out /path/to/NeurIPS-SmartEnergy/data/smoke
+python /path/to/NeurIPS-SmartEnergy/data_generation/generate_data.py --runs 2 --steps 864 --out /path/to/NeurIPS-SmartEnergy/data/smoke
 ```
 
 The full run produces `data/hvac_hourly.csv` (48 runs × 30 days ≈ 34,560 hourly rows) and `data/run_manifest.csv` (every run's parameters and seed). Runs are saved one by one to `data/runs/`, so the job can be stopped and restarted. See [`data/download.md`](data/download.md) for details.
@@ -91,5 +91,5 @@ Run all cells from top to bottom. The notebook reads `data/hvac_hourly.csv` and 
 
 - **Seeds:** data generation uses master seed **381** (it samples the run grid and gives each run its own simulator seed, recorded in `run_manifest.csv`); the notebook uses seed **42** for model training and SHAP sampling.
 - **Controller:** every run uses the starter kit's PID baseline policy, unchanged.
-- **Run length:** `--steps 8640` (30 days of 5-minute steps) by default; use `--steps 288` (1 day) for quick tests.
-- **Energy target:** `hvac_energy_kwh` is total site energy = fan + cooling electricity + gas heating + pumps (gas and electricity are summed in kWh, not weighted by cost or carbon).
+- **Run length:** `--steps 8640` (30 days of 5-minute steps) by default; use `--steps 864` (3 days) for quick tests. The script always runs at least one scenario per season, so `--runs` below 4 gives 4 runs.
+- **Energy target:** `hvac_energy_kwh` is total site energy = fan + cooling electricity + gas heating + pumps (gas and electricity are summed in kWh, not weighted by cost or carbon). The simulator reports cooling as negative energy; the script takes absolute values, as the simulator's own cost code does.
