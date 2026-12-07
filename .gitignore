@@ -1,10 +1,17 @@
+# Data: per-run files and scratch outputs stay local; the combined
+# dataset and manifest are committed so the notebook runs without the simulator.
+data/runs/
+data/smoke/
 data/*.parquet
-data/*.csv
 data/*.npy
-figures/
+data/*.csv
+!data/hvac_hourly.csv
+!data/run_manifest.csv
+
 __pycache__/
 *.pyc
 .DS_Store
 sbsim/
+starter-kit/
 .env
 .ipynb_checkpoints/
