@@ -15,3 +15,6 @@ sbsim/
 starter-kit/
 .env
 .ipynb_checkpoints/
+
+# Brightspace submission bundle (built locally)
+*.zip
