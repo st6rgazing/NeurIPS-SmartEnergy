@@ -51,7 +51,7 @@ Quick smoke test first (4 runs × 3 days, about 2 minutes). Use at least 3 days:
 python /path/to/NeurIPS-SmartEnergy/data_generation/generate_data.py --runs 2 --steps 864 --out /path/to/NeurIPS-SmartEnergy/data/smoke
 ```
 
-The full run produces `data/hvac_hourly.csv` (48 runs × 30 days ≈ 34,560 hourly rows) and `data/run_manifest.csv` (every run's parameters and seed). Runs are saved one by one to `data/runs/`, so the job can be stopped and restarted. See [`data/download.md`](data/download.md) for details.
+The full run is planned as 48 runs × 30 days (≈ 34,560 hourly rows). The committed dataset holds the **36 runs that finished** (balanced across seasons: 10 winter, 9 spring, 9 summer, 8 fall), giving `data/hvac_hourly.csv` with **25,884 hourly rows**, and `data/run_manifest.csv` (every run's parameters and seed). Runs are saved one by one to `data/runs/`, so the job can be stopped and restarted. See [`data/download.md`](data/download.md) for details.
 
 ---
 
