@@ -18,7 +18,7 @@ Outputs (all in `data/`):
 
 | File | Contents |
 |------|----------|
-| `hvac_hourly.csv` | All runs combined, one row per simulated hour (25,884 rows from the 36 finished runs; a complete 48-run job would give ≈ 34,560); this is what the notebook reads |
+| `hvac_hourly.csv` | All runs combined, one row per simulated hour (25,884 rows from the 36 finished runs; a complete 48-run job would give 34,512); this is what the notebook reads |
 | `run_manifest.csv` | Every run's city, season, occupancy, setpoint shift and simulator seed (master seed 381) |
 | `runs/<run_id>.csv` | One file per finished run; finished runs are skipped on restart |
 

@@ -1,11 +1,11 @@
-subgroup,XGBoost vs,scenarios,XGB better in,median RMSE gain (kWh),Wilcoxon p
-All test hours,Linear regression,36,36/36,21.675638276191666,< 0.001
-All test hours,Persistence,36,33/36,21.209372702968178,< 0.001
-High load (top 25% of actual),Linear regression,36,33/36,36.05735708040455,< 0.001
-High load (top 25% of actual),Persistence,36,35/36,49.98496992269512,< 0.001
-Mild weather (15-25 °C),Linear regression,28,28/28,7.333799321706817,< 0.001
-Mild weather (15-25 °C),Persistence,28,21/28,1.1369042879390086,0.006
-Not mild (<15 or >=25 °C),Linear regression,36,36/36,23.570709330575596,< 0.001
-Not mild (<15 or >=25 °C),Persistence,36,31/36,19.054185526924275,< 0.001
-Leave-one-city-out,Linear regression,6,6/6,18.0296376228237,0.031
-Leave-one-city-out,Persistence,6,6/6,24.489634753537686,0.031
+subgroup,XGBoost vs,scenarios,XGB better in,median RMSE gain (kWh),p (Holm),significant (Holm),Wilcoxon p
+All test hours,Linear regression,36,36/36,21.675638276191656,< 0.001,yes,< 0.001
+All test hours,Persistence,36,33/36,21.209372702968178,< 0.001,yes,< 0.001
+High load (top 25% of actual),Linear regression,36,33/36,36.05735708040454,< 0.001,yes,< 0.001
+High load (top 25% of actual),Persistence,36,35/36,49.98496992269512,< 0.001,yes,< 0.001
+Mild weather (15-25 °C),Linear regression,28,28/28,7.3337993217067154,< 0.001,yes,< 0.001
+Mild weather (15-25 °C),Persistence,28,21/28,1.1369042879390086,0.018,yes,0.006
+Not mild (<15 or >=25 °C),Linear regression,36,36/36,23.57070933057559,< 0.001,yes,< 0.001
+Not mild (<15 or >=25 °C),Persistence,36,31/36,19.054185526924275,< 0.001,yes,< 0.001
+Leave-one-city-out,Linear regression,6,6/6,18.0296376228237,0.062,no,0.031
+Leave-one-city-out,Persistence,6,6/6,24.489634753537686,0.062,no,0.031

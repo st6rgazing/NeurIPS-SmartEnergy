@@ -18,7 +18,7 @@ Run from the starter-kit folder:
     # Sunday, when the building is unoccupied, so 1 day would show ~zero energy.
     python generate_data.py --runs 4 --steps 864 --out data/smoke
 
-    # the real dataset (48 runs x 30 days = 34,560 hourly rows)
+    # the real dataset (48 runs x 30 days; 719 complete hours per run = 34,512 rows)
     python generate_data.py --runs 48 --workers 2 --out data
 
 Each run is saved to data/runs/<run_id>.csv as soon as it finishes, so you can
